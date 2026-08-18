@@ -1,0 +1,158 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { TorService, AUTO_MIN_SPEED_KBPS, AUTO_REQUIRED_LOW_SPEED_SAMPLES, extractTraceIp, isControlErrorLine, parseExitRelayStats, shouldRotateAutoCircuit } = require('../src/main/tor-service');
+
+function service() {
+  return new TorService({ runtimeRoot: '/not-used-in-test' });
+}
+
+test('does not treat a circuit identifier beginning with 5 as a ControlPort error', () => {
+  assert.equal(isControlErrorLine('5 BUILT $FINGERPRINT~Relay PURPOSE=GENERAL'), false);
+  assert.equal(isControlErrorLine('551 Unrecognized command'), true);
+});
+
+test('extracts the IPv4 exit address from a Tor trace response', () => {
+  assert.equal(extractTraceIp('fl=29f154\nh=www.cloudflare.com\nip=94.72.104.135\nts=1\n'), '94.72.104.135');
+  assert.equal(extractTraceIp('ip=not-an-ip\n'), null);
+});
+
+test('counts current usable exit relays by country and excludes BadExit', () => {
+  const result = parseExitRelayStats({
+    relays: [
+      { country: 'de', flags: ['Exit', 'Fast'], consensus_weight: 8000 },
+      { country: 'DE', flags: ['Exit'], consensus_weight: 2000 },
+      { country: 'ca', flags: ['Exit', 'BadExit'], consensus_weight: 9000 },
+      { country: 'us', flags: ['Guard', 'Fast'], consensus_weight: 5000 },
+      { country: '??', flags: ['Exit'], consensus_weight: 5000 },
+    ],
+  }, '2026-08-18T00:00:00.000Z');
+
+  assert.equal(result.fetchedAt, '2026-08-18T00:00:00.000Z');
+  assert.equal(result.totalRelays, 2);
+  assert.deepEqual(result.countries, { DE: { count: 2, bandwidth: 10000 } });
+});
+
+test('accepts an obfs4 bridge with the Bridge prefix', () => {
+  const result = service().validateBridgeLines('Bridge obfs4 203.0.113.10:443 0123456789ABCDEF0123456789ABCDEF01234567 cert=abc iat-mode=0');
+  assert.equal(result.length, 1);
+  assert.match(result[0], /^Bridge obfs4 /);
+});
+
+test('adds a Bridge prefix when the user omits it', () => {
+  const result = service().validateBridgeLines('198.51.100.9:9001 0123456789ABCDEF0123456789ABCDEF01234567');
+  assert.equal(result[0], 'Bridge 198.51.100.9:9001 0123456789ABCDEF0123456789ABCDEF01234567');
+});
+
+test('rejects a malformed bridge address', () => {
+  assert.throws(() => service().validateBridgeLines('obfs4 no-port'), /Could not parse bridge line/);
+});
+
+test('limits the number of bridge lines', () => {
+  const input = Array.from({ length: 21 }, (_, index) => `Bridge 203.0.113.${index + 1}:443 0123456789ABCDEF0123456789ABCDEF01234567`).join('\n');
+  assert.throws(() => service().validateBridgeLines(input), /No more than 20/);
+});
+
+test('discovers an external Expert Bundle and builds an isolated torrc for it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tor-launcher-'));
+  const bundleRoot = path.join(root, 'tor-expert-bundle');
+  const torDirectory = path.join(bundleRoot, 'tor');
+  const dataDirectory = path.join(bundleRoot, 'data');
+  const runtimeRoot = path.join(root, 'runtime');
+  fs.mkdirSync(path.join(torDirectory, 'pluggable_transports'), { recursive: true });
+  fs.mkdirSync(dataDirectory, { recursive: true });
+  fs.writeFileSync(path.join(torDirectory, 'tor.exe'), 'stub');
+  fs.writeFileSync(path.join(torDirectory, 'pluggable_transports', 'lyrebird.exe'), 'stub');
+  fs.writeFileSync(path.join(dataDirectory, 'geoip'), '16777216,16777471,AU\n');
+  fs.writeFileSync(path.join(dataDirectory, 'geoip6'), '# stub\n');
+  const instance = new TorService({ runtimeRoot });
+  const bundle = instance.validateBundlePath(bundleRoot);
+  assert.equal(bundle.root, bundleRoot);
+  assert.equal(instance.validateBundlePath(torDirectory).root, bundleRoot);
+  assert.deepEqual(instance.discoverNearbyBundles(root).map((item) => item.root), [bundleRoot]);
+  const bridgeLines = instance.validateBridgeLines('Bridge obfs4 203.0.113.10:443 0123456789ABCDEF0123456789ABCDEF01234567 cert=abc iat-mode=0');
+  const torrc = instance.buildTorrc({ bridgeLines, bundle, mode: 'static', exitCountry: 'DE' });
+  const content = fs.readFileSync(torrc, 'utf8');
+  assert.match(content, /SocksPort 127\.0\.0\.1:19050 NoIsolateSOCKSAuth/);
+  assert.doesNotMatch(content, /PreferSOCKSNoAuth/);
+  assert.match(content, /MaxCircuitDirtiness 86400/);
+  assert.match(content, /NewCircuitPeriod 86400/);
+  assert.match(content, /ConfluxEnabled 0/);
+  assert.match(content, /ExitNodes \{de\}/);
+  assert.match(content, /ControlPort 127\.0\.0\.1:19051/);
+  assert.match(content, /CookieAuthentication 1/);
+  assert.match(content, /UseBridges 1/);
+  assert.match(content, /ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec pluggable_transports\/lyrebird\.exe/);
+  assert.doesNotMatch(content, /ClientTransportPlugin .*".*lyrebird\.exe"/);
+  assert.doesNotMatch(content, /^Log\s+/m);
+  const autoTorrc = instance.buildTorrc({ bridgeLines, bundle, mode: 'auto', exitCountry: 'DE' });
+  const autoContent = fs.readFileSync(autoTorrc, 'utf8');
+  assert.match(autoContent, /SocksPort 127\.0\.0\.1:19050 IsolateSOCKSAuth/);
+  assert.doesNotMatch(autoContent, /NoIsolateSOCKSAuth/);
+  assert.doesNotMatch(autoContent, /MaxCircuitDirtiness 86400/);
+  assert.doesNotMatch(autoContent, /NewCircuitPeriod 86400/);
+  assert.doesNotMatch(autoContent, /ExitNodes/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('uses only confirmed low speed and probe errors when deciding whether auto-mode should rotate', () => {
+  const lowSpeed = { ok: true, latencyMs: 1, speedKbps: AUTO_MIN_SPEED_KBPS - 1 };
+  assert.equal(shouldRotateAutoCircuit({ ok: true, latencyMs: 9000, speedKbps: AUTO_MIN_SPEED_KBPS }, 0), false);
+  assert.equal(shouldRotateAutoCircuit(lowSpeed, AUTO_REQUIRED_LOW_SPEED_SAMPLES - 1), false);
+  assert.equal(shouldRotateAutoCircuit(lowSpeed, AUTO_REQUIRED_LOW_SPEED_SAMPLES), true);
+  assert.equal(shouldRotateAutoCircuit({ ok: false, latencyMs: null, speedKbps: null }, 0), true);
+});
+
+test('keeps the route after one low-speed sample and runs another probe', async () => {
+  const instance = service();
+  instance.latestSample = { ok: true, latencyMs: 1000, speedKbps: AUTO_MIN_SPEED_KBPS - 1 };
+  instance.lowSpeedSampleCount = AUTO_REQUIRED_LOW_SPEED_SAMPLES - 1;
+  let requested = false;
+  instance.requestNewCircuit = async () => { requested = true; };
+  const expected = { ok: true, speedKbps: AUTO_MIN_SPEED_KBPS + 20 };
+  instance.probe = async () => expected;
+
+  const result = await instance.autoMaintain();
+  assert.equal(requested, false);
+  assert.equal(result, expected);
+});
+
+test('uses the new-circuit result directly after auto-mode detects a degraded route', async () => {
+  const instance = service();
+  instance.latestSample = { ok: false, latencyMs: null, speedKbps: null };
+  let automaticOption;
+  let probeCalls = 0;
+  const newSample = { ok: true, latencyMs: 120, speedKbps: 900 };
+  instance.requestNewCircuit = async (options) => {
+    automaticOption = options;
+    return newSample;
+  };
+  instance.probe = async () => {
+    probeCalls += 1;
+    return newSample;
+  };
+
+  const result = await instance.autoMaintain();
+  assert.deepEqual(automaticOption, { automatic: true });
+  assert.equal(probeCalls, 0);
+  assert.equal(result, newSample);
+});
+
+test('masks bridge credentials in the diagnostic report', () => {
+  const instance = service();
+  instance.recordLog('error', 'Bridge obfs4 203.0.113.10:443 ABCDEF cert=secret-value iat-mode=0');
+  const report = instance.getDiagnosticReport();
+  assert.match(report, /Bridge <redacted>/);
+  assert.doesNotMatch(report, /secret-value/);
+  assert.doesNotMatch(report, /203\.0\.113\.10/);
+});
+
+test('waits for a 100 percent Tor bootstrap before considering the connection ready', async () => {
+  const instance = service();
+  const waiting = instance.waitForBootstrap(1000);
+  instance.consumeTorOutput('Aug 18 18:54:24.000 [notice] Bootstrapped 100% (done): Done\n');
+  await waiting;
+  assert.equal(instance.bootstrapProgress, 100);
+});
