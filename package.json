@@ -1,6 +1,6 @@
 {
   "name": "tor-bridge-launcher",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Portable Windows launcher for Tor Expert Bundle and local SOCKS5 browser proxy",
   "main": "src/main/main.js",
   "author": "Manus AI",

@@ -56,6 +56,10 @@ function parseExitRelayStats(payload, fetchedAt = new Date().toISOString()) {
   return { fetchedAt, totalRelays, countries };
 }
 
+function socksProxyUrl(port) {
+  return `socks5h://127.0.0.1:${port}`;
+}
+
 function shouldRotateAutoCircuit(sample, lowSpeedSampleCount = 0) {
   if (!sample?.ok) return true;
   return Number.isFinite(sample.speedKbps)
@@ -367,10 +371,11 @@ class TorService {
 
   startTimers() {
     this.stopTimers();
+    // Static mode must not create background traffic or touch a stable circuit.
+    // It only performs the initial check and checks explicitly requested by the user.
+    if (this.mode !== 'auto') return;
     this.probeTimer = setInterval(() => this.probe().catch(() => {}), 60000);
-    if (this.mode === 'auto') {
-      this.autoTimer = setInterval(() => this.autoMaintain().catch(() => {}), 180000);
-    }
+    this.autoTimer = setInterval(() => this.autoMaintain().catch(() => {}), 180000);
   }
 
   async autoMaintain() {
@@ -489,7 +494,7 @@ class TorService {
   }
 
   proxyRequest(url, timeoutMs = 20000, maxBodyBytes = 1024 * 1024) {
-    const agent = new SocksProxyAgent(`socks5h://127.0.0.1:${this.socksPort}`);
+    const agent = new SocksProxyAgent(socksProxyUrl(this.socksPort));
     return new Promise((resolve, reject) => {
       const startedAt = performance.now();
       const request = https.get(url, { agent, headers: { 'User-Agent': 'Tor-Bridge-Launcher/0.8' } }, (response) => {
@@ -685,4 +690,4 @@ class TorService {
   }
 }
 
-module.exports = { TorService, DEFAULT_SOCKS_PORT, AUTO_MIN_SPEED_KBPS, AUTO_REQUIRED_LOW_SPEED_SAMPLES, extractTraceIp, isControlErrorLine, parseExitRelayStats, shouldRotateAutoCircuit };
+module.exports = { TorService, DEFAULT_SOCKS_PORT, AUTO_MIN_SPEED_KBPS, AUTO_REQUIRED_LOW_SPEED_SAMPLES, extractTraceIp, isControlErrorLine, parseExitRelayStats, shouldRotateAutoCircuit, socksProxyUrl };

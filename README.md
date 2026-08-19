@@ -55,7 +55,7 @@ The Expert Bundle is intentionally not bundled into the launcher. It can therefo
 
 ## Modes and exit countries
 
-**Static — shared exit** configures Tor to share the same SOCKS identity for the browser and launcher measurements. The launcher retains this circuit for new streams as long as it remains usable. When a country is selected, it is requested as an exit-country preference and takes effect only after reconnecting Tor.
+**Static — shared exit** configures Tor to share the same SOCKS identity for the browser and launcher measurements. The launcher retains this circuit for new streams as long as it remains usable. After the initial connection check, static mode creates no scheduled measurement traffic and does not automatically request another circuit; use **Check now** only when you want a new manual measurement. When a country is selected, it is requested as an exit-country preference and takes effect only after reconnecting Tor.
 
 **Automatic** leaves exit country unrestricted. The launcher checks the current route periodically and asks Tor for a new circuit when a test errors or two consecutive completed speed tests are below 500 Kbit/s. Tor can always replace a circuit itself if a relay or bridge path fails. Existing long-lived browser connections may keep their former circuit until the page reconnects.
 
@@ -152,7 +152,7 @@ Expert Bundle намеренно не включён в лаунчер, поэт
 
 ## Режимы и страны выхода
 
-**Static — shared exit** настраивает Tor так, чтобы браузер и измерения лаунчера по возможности использовали одну SOCKS-идентичность. Лаунчер удерживает эту цепочку для новых потоков, пока она остаётся пригодной. При выборе страны Tor получает её как предпочтение для выходного реле; ограничение начинает действовать только после переподключения Tor.
+**Static — shared exit** настраивает Tor так, чтобы браузер и измерения лаунчера по возможности использовали одну SOCKS-идентичность. Лаунчер удерживает эту цепочку для новых потоков, пока она остаётся пригодной. После первого теста подключения статичный режим не создаёт фоновые запросы измерения и не запрашивает новую цепочку автоматически; используйте **Check now**, только когда хотите получить новое ручное измерение. При выборе страны Tor получает её как предпочтение для выходного реле; ограничение начинает действовать только после переподключения Tor.
 
 **Automatic** не ограничивает страну выхода. Лаунчер периодически проверяет текущий маршрут и просит Tor создать новую цепочку при ошибке проверки либо двух подряд завершённых проверках скорости ниже 500 Кбит/с. Tor всегда может заменить цепочку самостоятельно при проблеме с реле или мостом. Долгие уже открытые соединения браузера могут оставаться на прежней цепочке до переподключения страницы.
 

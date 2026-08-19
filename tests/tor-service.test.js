@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { TorService, AUTO_MIN_SPEED_KBPS, AUTO_REQUIRED_LOW_SPEED_SAMPLES, extractTraceIp, isControlErrorLine, parseExitRelayStats, shouldRotateAutoCircuit } = require('../src/main/tor-service');
+const { TorService, AUTO_MIN_SPEED_KBPS, AUTO_REQUIRED_LOW_SPEED_SAMPLES, extractTraceIp, isControlErrorLine, parseExitRelayStats, shouldRotateAutoCircuit, socksProxyUrl } = require('../src/main/tor-service');
 
 function service() {
   return new TorService({ runtimeRoot: '/not-used-in-test' });
@@ -95,6 +95,25 @@ test('discovers an external Expert Bundle and builds an isolated torrc for it', 
   assert.doesNotMatch(autoContent, /NewCircuitPeriod 86400/);
   assert.doesNotMatch(autoContent, /ExitNodes/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('keeps static mode free of background checks and keeps scheduled checks only in auto mode', () => {
+  const staticInstance = service();
+  staticInstance.mode = 'static';
+  staticInstance.startTimers();
+  assert.equal(staticInstance.probeTimer, null);
+  assert.equal(staticInstance.autoTimer, null);
+
+  const autoInstance = service();
+  autoInstance.mode = 'auto';
+  autoInstance.startTimers();
+  assert.notEqual(autoInstance.probeTimer, null);
+  assert.notEqual(autoInstance.autoTimer, null);
+  autoInstance.stopTimers();
+});
+
+test('uses SOCKS5h so launcher DNS lookups are delegated to Tor', () => {
+  assert.equal(socksProxyUrl(19050), 'socks5h://127.0.0.1:19050');
 });
 
 test('uses only confirmed low speed and probe errors when deciding whether auto-mode should rotate', () => {
