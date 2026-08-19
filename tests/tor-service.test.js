@@ -168,6 +168,15 @@ test('masks bridge credentials in the diagnostic report', () => {
   assert.doesNotMatch(report, /203\.0\.113\.10/);
 });
 
+test('keeps raw Tor warnings in diagnostics instead of forwarding them as user-facing notices', () => {
+  const events = [];
+  const instance = new TorService({ runtimeRoot: '/not-used-in-test', onEvent: (event) => events.push(event) });
+  instance.consumeTorOutput('Aug 19 20:28:38.000 [warn] Your application is giving Tor only an IP address.\n');
+  assert.equal(events.some((event) => event.type === 'notice'), false);
+  assert.equal(instance.logEntries.at(-1).level, 'error');
+  assert.match(instance.logEntries.at(-1).message, /only an IP address/);
+});
+
 test('waits for a 100 percent Tor bootstrap before considering the connection ready', async () => {
   const instance = service();
   const waiting = instance.waitForBootstrap(1000);

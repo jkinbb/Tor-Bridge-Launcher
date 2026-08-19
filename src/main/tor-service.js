@@ -321,8 +321,8 @@ class TorService {
         }
       }
     }
-    const error = text.match(/\[(?:warn|err)\]\s+(.+)/i);
-    if (error) this.onEvent({ type: 'notice', message: error[1].trim() });
+    // Raw Tor warnings are technical log data. They must not replace the user-facing
+    // connection status, because a non-fatal warning can remain on screen after Tor is ready.
   }
 
   waitForBootstrap(timeoutMs) {
