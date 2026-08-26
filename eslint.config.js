@@ -15,6 +15,14 @@ module.exports = [
       'no-undef': 'error',
       'no-unreachable': 'error',
       'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      'no-console': 'error',
+      'prefer-const': 'error',
+    },
+  },
+  {
+    files: ['scripts/**/*.js'],
+    rules: {
+      'no-console': 'off',
     },
   },
   {
@@ -28,6 +36,8 @@ module.exports = [
       'no-undef': 'error',
       'no-unreachable': 'error',
       'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      'no-console': 'error',
+      'prefer-const': 'error',
     },
   },
 ];
