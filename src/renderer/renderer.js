@@ -80,11 +80,42 @@ function sortedSamples() {
   const multiplier = state.direction === 'asc' ? 1 : -1;
   return [...state.samples].sort((a, b) => { const left = a[state.sort] ?? (state.direction === 'asc' ? Infinity : -Infinity); const right = b[state.sort] ?? (state.direction === 'asc' ? Infinity : -Infinity); return typeof left === 'string' ? multiplier * left.localeCompare(right, locale()) : multiplier * (left - right); });
 }
+function textCell(text, className = '') {
+  const cell = document.createElement('td');
+  if (className) cell.className = className;
+  cell.textContent = text;
+  return cell;
+}
+function countryCell(code) {
+  const cell = document.createElement('td');
+  cell.className = 'country-cell';
+  const flag = document.createElement('span');
+  flag.textContent = flagFor(code);
+  cell.append(flag, document.createTextNode(countryFor(code)));
+  return cell;
+}
 function renderHistory() {
-  if (!state.samples.length) { controls.history.innerHTML = `<tr class="empty-row"><td colspan="6">${t('history.empty')}</td></tr>`; return; }
+  if (!state.samples.length) {
+    const row = document.createElement('tr');
+    row.className = 'empty-row';
+    const cell = textCell(t('history.empty'));
+    cell.colSpan = 6;
+    row.append(cell);
+    controls.history.replaceChildren(row);
+    return;
+  }
   controls.history.replaceChildren(...sortedSamples().map((sample) => {
-    const row = document.createElement('tr'); const at = new Date(sample.at).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'medium' });
-    row.innerHTML = `<td class="country-cell"><span>${flagFor(sample.countryCode)}</span>${countryFor(sample.countryCode)}</td><td class="mono">${sample.exitIp || t('value.pending')}</td><td>${formatLatency(sample.latencyMs)}</td><td>${formatSpeed(sample.speedKbps)}</td><td class="mono">${at}</td><td class="${sample.ok ? 'success' : 'failed'}">${sample.ok ? t('history.ready') : t('history.failed')}</td>`; return row;
+    const row = document.createElement('tr');
+    const at = new Date(sample.at).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'medium' });
+    row.append(
+      countryCell(sample.countryCode),
+      textCell(sample.exitIp || t('value.pending'), 'mono'),
+      textCell(formatLatency(sample.latencyMs)),
+      textCell(formatSpeed(sample.speedKbps)),
+      textCell(at, 'mono'),
+      textCell(sample.ok ? t('history.ready') : t('history.failed'), sample.ok ? 'success' : 'failed'),
+    );
+    return row;
   }));
 }
 function syncStatus(status) {

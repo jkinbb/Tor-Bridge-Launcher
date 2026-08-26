@@ -245,11 +245,11 @@ class TorService {
         if (!fs.existsSync(bundle.transportExecutable)) throw new Error('lyrebird.exe for the specified bridge was not found in the selected Expert Bundle.');
         entries.push('ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec pluggable_transports/lyrebird.exe');
       }
-      if (/\\bsnowflake\\b/.test(text)) {
+      if (/\bsnowflake\b/.test(text)) {
         if (!fs.existsSync(bundle.transportExecutable)) throw new Error('lyrebird.exe for Snowflake was not found in the selected Expert Bundle.');
         entries.push('ClientTransportPlugin snowflake exec pluggable_transports/lyrebird.exe');
       }
-      if (/\\bconjure\\b/.test(text)) {
+      if (/\bconjure\b/.test(text)) {
         if (!fs.existsSync(bundle.conjureExecutable)) throw new Error('conjure-client.exe for the specified bridge was not found in the selected Expert Bundle.');
         entries.push('ClientTransportPlugin conjure exec pluggable_transports/conjure-client.exe -registerURL https://registration.refraction.network/api');
       }

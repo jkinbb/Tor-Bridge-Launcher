@@ -65,6 +65,7 @@ test('discovers an external Expert Bundle and builds an isolated torrc for it', 
   fs.mkdirSync(dataDirectory, { recursive: true });
   fs.writeFileSync(path.join(torDirectory, 'tor.exe'), 'stub');
   fs.writeFileSync(path.join(torDirectory, 'pluggable_transports', 'lyrebird.exe'), 'stub');
+  fs.writeFileSync(path.join(torDirectory, 'pluggable_transports', 'conjure-client.exe'), 'stub');
   fs.writeFileSync(path.join(dataDirectory, 'geoip'), '16777216,16777471,AU\n');
   fs.writeFileSync(path.join(dataDirectory, 'geoip6'), '# stub\n');
   const instance = new TorService({ runtimeRoot });
@@ -87,6 +88,15 @@ test('discovers an external Expert Bundle and builds an isolated torrc for it', 
   assert.match(content, /ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec pluggable_transports\/lyrebird\.exe/);
   assert.doesNotMatch(content, /ClientTransportPlugin .*".*lyrebird\.exe"/);
   assert.doesNotMatch(content, /^Log\s+/m);
+
+  const snowflakeLines = instance.validateBridgeLines('Bridge snowflake 192.0.2.10:80 0123456789ABCDEF0123456789ABCDEF01234567');
+  const snowflakeContent = fs.readFileSync(instance.buildTorrc({ bridgeLines: snowflakeLines, bundle, mode: 'static' }), 'utf8');
+  assert.match(snowflakeContent, /ClientTransportPlugin snowflake exec pluggable_transports\/lyrebird\.exe/);
+
+  const conjureLines = instance.validateBridgeLines('Bridge conjure 192.0.2.11:443 0123456789ABCDEF0123456789ABCDEF01234567');
+  const conjureContent = fs.readFileSync(instance.buildTorrc({ bridgeLines: conjureLines, bundle, mode: 'static' }), 'utf8');
+  assert.match(conjureContent, /ClientTransportPlugin conjure exec pluggable_transports\/conjure-client\.exe -registerURL https:\/\/registration\.refraction\.network\/api/);
+
   const autoTorrc = instance.buildTorrc({ bridgeLines, bundle, mode: 'auto', exitCountry: 'DE' });
   const autoContent = fs.readFileSync(autoTorrc, 'utf8');
   assert.match(autoContent, /SocksPort 127\.0\.0\.1:19050 IsolateSOCKSAuth/);
