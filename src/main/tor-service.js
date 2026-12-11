@@ -619,7 +619,7 @@ class TorService {
     const agent = new SocksProxyAgent(socksProxyUrl(this.socksPort));
     return new Promise((resolve, reject) => {
       const startedAt = performance.now();
-      const request = https.get(url, { agent, headers: { 'User-Agent': 'Tor-Bridge-Launcher/0.8' } }, (response) => {
+      const request = https.get(url, { agent, headers: { 'User-Agent': 'Tor-Bridge-Launcher/0.9.4' } }, (response) => {
         // Headers received: everything before this point is SOCKS connect,
         // TLS handshake and server time-to-first-byte, not download time.
         const headersAt = performance.now();
