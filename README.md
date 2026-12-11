@@ -1,6 +1,12 @@
 # Tor Bridge Launcher
 
-**Tor Bridge Launcher** is a portable Windows application that starts an external [Tor Expert Bundle](https://www.torproject.org/download/tor/) and exposes a local SOCKS5 proxy for browser extensions such as ZeroOmega.
+**Tor Bridge Launcher** is a portable Windows application that starts an external [Tor Expert Bundle](https://www.torproject.org/download/tor/) and exposes a local SOCKS5 proxy for browser extensions such as ZeroOmega, with obfs4, Snowflake and WebTunnel bridge support for censorship circumvention.
+
+[![Latest release](https://img.shields.io/github/v/release/jkinbb/Tor-Bridge-Launcher)](https://github.com/jkinbb/Tor-Bridge-Launcher/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jkinbb/Tor-Bridge-Launcher/total)](https://github.com/jkinbb/Tor-Bridge-Launcher/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+**⬇ Download the latest portable release:** https://github.com/jkinbb/Tor-Bridge-Launcher/releases/latest — extract the ZIP, then download the Tor Expert Bundle (step 2 below).
 
 > This is not a VPN service and it does not contain Tor itself. Tor builds multi-relay circuits; the launcher shows the observed exit country and approximate measurements for the current circuit.
 
@@ -18,7 +24,7 @@
 
 ## Installation
 
-1. Download and extract the portable launcher ZIP. Do not run it from inside the ZIP file.
+1. [Download the latest portable launcher ZIP](https://github.com/jkinbb/Tor-Bridge-Launcher/releases/latest) and extract it. Do not run it from inside the ZIP file.
 2. Use **Download Tor Expert Bundle** in the launcher, or download the current Windows x64 Expert Bundle from the [official Tor Project page](https://www.torproject.org/download/tor/).
 3. Extract the Expert Bundle next to the launcher, or put it anywhere and use **Choose folder** to select the extracted Bundle root or its `tor` directory.
 4. Click **Connect Tor**.
@@ -97,7 +103,9 @@ See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Tor Expert Bundle, Tor, bridg
 
 # Tor Bridge Launcher — Русская версия
 
-**Tor Bridge Launcher** — переносимое Windows-приложение, которое запускает внешний [Tor Expert Bundle](https://www.torproject.org/download/tor/) и предоставляет локальный SOCKS5-прокси для браузерных расширений, например ZeroOmega.
+**Tor Bridge Launcher** — переносимое Windows-приложение, которое запускает внешний [Tor Expert Bundle](https://www.torproject.org/download/tor/) и предоставляет локальный SOCKS5-прокси для браузерных расширений, например ZeroOmega, с поддержкой мостов obfs4, Snowflake и WebTunnel для обхода цензуры.
+
+**⬇ Скачать последний portable-релиз:** https://github.com/jkinbb/Tor-Bridge-Launcher/releases/latest — распакуйте ZIP, затем скачайте Tor Expert Bundle (шаг 2 ниже).
 
 > Это не VPN-сервис и Tor не включён в лаунчер. Tor строит цепочки через несколько реле; приложение показывает наблюдаемую страну выхода и ориентировочные измерения для текущей цепочки.
 
@@ -115,7 +123,7 @@ See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Tor Expert Bundle, Tor, bridg
 
 ## Установка
 
-1. Скачайте и распакуйте portable ZIP лаунчера. Не запускайте программу прямо из ZIP-архива.
+1. [Скачайте и распакуйте portable ZIP лаунчера](https://github.com/jkinbb/Tor-Bridge-Launcher/releases/latest). Не запускайте программу прямо из ZIP-архива.
 2. Нажмите в лаунчере **Download Tor Expert Bundle** либо скачайте актуальный Windows x64 Expert Bundle с [официальной страницы Tor Project](https://www.torproject.org/download/tor/).
 3. Распакуйте Expert Bundle рядом с лаунчером либо в любую папку, затем выберите корневую папку Bundle или папку `tor` через **Choose folder**.
 4. Нажмите **Connect Tor**.
