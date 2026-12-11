@@ -7,6 +7,7 @@ const { loadLocales } = require('./locale-service');
 let mainWindow;
 let torService;
 let locales = [];
+let quitStopRequested = false;
 
 const defaults = Object.freeze({
   bridges: '',
@@ -27,7 +28,16 @@ function settingsPath() {
 function readSettings() {
   try {
     const parsed = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
-    return { ...defaults, ...parsed, mode: parsed.mode === 'auto' ? 'auto' : 'static', language: /^[a-z0-9-]{2,8}$/i.test(parsed.language || '') ? parsed.language.toLowerCase() : 'en' };
+    const source = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const exitCountry = typeof source.exitCountry === 'string' ? source.exitCountry.trim().toUpperCase() : '';
+    return {
+      ...defaults,
+      bridges: typeof source.bridges === 'string' ? source.bridges : defaults.bridges,
+      bundlePath: typeof source.bundlePath === 'string' ? source.bundlePath : defaults.bundlePath,
+      exitCountry: /^[A-Z]{2}$/.test(exitCountry) ? exitCountry : defaults.exitCountry,
+      mode: source.mode === 'auto' ? 'auto' : 'static',
+      language: /^[a-z0-9-]{2,8}$/i.test(String(source.language || '')) ? String(source.language).toLowerCase() : 'en',
+    };
   } catch {
     return { ...defaults };
   }
@@ -35,7 +45,21 @@ function readSettings() {
 
 function saveSettings(settings) {
   fs.mkdirSync(portableDataDirectory(), { recursive: true });
-  fs.writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  const target = settingsPath();
+  const tempPath = `${target}.tmp`;
+  try {
+    // Write-then-rename: a crash mid-write must not truncate the only copy
+    // of settings.json (readSettings would silently fall back to defaults).
+    fs.writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tempPath, target);
+  } catch (error) {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // Best-effort cleanup of the temp file.
+    }
+    throw error;
+  }
 }
 
 function launcherDirectory() {
@@ -48,6 +72,19 @@ if (app.isPackaged) {
   app.setPath('userData', electronProfile);
   app.setPath('sessionData', path.join(electronProfile, 'session'));
   app.setPath('logs', path.join(electronProfile, 'logs'));
+}
+
+// A second process would fight over the fixed SOCKS/Control ports, the
+// shared torrc and the control cookie in the portable data directory.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
 }
 
 function createWindow() {
@@ -86,6 +123,7 @@ function cleanInput(input) {
 }
 
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   const runtimeRoot = path.join(portableDataDirectory(), 'tor-runtime');
   torService = new TorService({ runtimeRoot, onEvent: sendEvent });
   locales = loadLocales({
@@ -190,8 +228,13 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
-  if (torService) torService.stop().catch(() => {});
+app.on('before-quit', (event) => {
+  // stop() is async: hold the quit until Tor has actually exited, otherwise
+  // quitting the window can orphan tor.exe holding the local ports.
+  if (quitStopRequested || !torService || torService.lifecycleState === 'stopped') return;
+  event.preventDefault();
+  quitStopRequested = true;
+  torService.stop().catch(() => {}).finally(() => app.quit());
 });
 
 app.on('window-all-closed', () => {

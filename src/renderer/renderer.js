@@ -173,12 +173,17 @@ function applyStaticTranslations() {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n); });
   document.querySelectorAll('[data-i18n-placeholder]').forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); });
   updateExitRelayOptions(); renderHistory(); if (state.status?.sample) updateMetrics(state.status.sample); updateExitCountryState();
+  // Dynamic texts are deliberately outside [data-i18n]: the generic pass above
+  // would wipe the log, the selected-bundle hint and in-flight progress
+  // stages with static defaults. Refresh them from current state instead.
+  controls.bundleHint.textContent = controls.bundlePath.value ? t('bundle.selected', { path: controls.bundlePath.value }) : t('bundle.hint');
+  controls.diagnosticStatus.textContent = t('diagnostics.initial');
   if (!state.connection.active && !state.circuit.active) setPill(state.running ? 'connected' : 'stopped', state.running ? t('status.torReady') : t('hero.status.initial'));
 }
 function setupLanguages(boot) {
   state.locales = boot.locales || []; const requested = String(boot.settings.language || 'en').toLowerCase(); const localeData = state.locales.find((item) => item.code === requested) || state.locales.find((item) => item.code === 'en'); state.language = localeData?.code || 'en'; state.strings = localeData?.strings || {};
   controls.language.replaceChildren(...state.locales.map((item) => Object.assign(document.createElement('option'), { value: item.code, textContent: item.name, selected: item.code === state.language }))); applyStaticTranslations();
-  controls.language.addEventListener('change', async () => { const requestedCode = controls.language.value; const next = state.locales.find((item) => item.code === requestedCode); if (!next) return; try { await window.launcher.setLanguage(requestedCode); state.language = next.code; state.strings = next.strings; applyStaticTranslations(); } catch (error) { controls.language.value = state.language; showError(error); } });
+  controls.language.addEventListener('change', async () => { const requestedCode = controls.language.value; const next = state.locales.find((item) => item.code === requestedCode); if (!next) return; try { await window.launcher.setLanguage(requestedCode); state.language = next.code; state.strings = next.strings; applyStaticTranslations(); try { renderReport(await window.launcher.getReport()); } catch { /* In-memory log is intact in the main process; a later log line or Copy/Save still shows it. */ } } catch (error) { controls.language.value = state.language; showError(error); } });
 }
 async function initialise() {
   const boot = await window.launcher.bootstrap(); state.socksPort = boot.socksPort; setupLanguages(boot); controls.bridges.value = normalizeBridgeInput(boot.settings.bridges); controls.bundlePath.value = boot.settings.bundlePath || boot.nearbyBundles[0] || ''; if (controls.bundlePath.value) controls.bundleHint.textContent = boot.settings.bundlePath ? t('bundle.selected', { path: controls.bundlePath.value }) : t('bundle.selected', { path: controls.bundlePath.value }); else controls.bundleHint.textContent = t('bundle.hint'); setSelectedMode(boot.settings.mode); controls.exitCountry.value = boot.settings.exitCountry || boot.status?.exitCountry || ''; setupModes(); setupSort(); syncStatus(boot.status); if (state.running) void refreshExitRelayStats(); renderReport(await window.launcher.getReport()); el('proxy-value').textContent = `127.0.0.1:${boot.socksPort}`; el('proxy-port-config').textContent = String(boot.socksPort);

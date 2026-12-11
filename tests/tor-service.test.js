@@ -194,3 +194,85 @@ test('waits for a 100 percent Tor bootstrap before considering the connection re
   await waiting;
   assert.equal(instance.bootstrapProgress, 100);
 });
+
+test('buffers a bootstrap line split across output chunks', async () => {
+  const instance = service();
+  const waiting = instance.waitForBootstrap(1000);
+  instance.consumeTorOutput('Aug 18 18:54:24.000 [notice] Bootstrapped 10');
+  assert.equal(instance.bootstrapProgress, 0);
+  instance.consumeTorOutput('0% (done): Done\n');
+  await waiting;
+  assert.equal(instance.bootstrapProgress, 100);
+});
+
+test('flushes a trailing partial line without a newline', () => {
+  const instance = service();
+  instance.consumeTorOutput('Aug 18 18:54:24.000 [notice] Bootstrapped 100% (done): Done');
+  assert.equal(instance.bootstrapProgress, 0);
+  instance.flushTorOutput();
+  assert.equal(instance.bootstrapProgress, 100);
+});
+
+test('joins concurrent probes instead of running them in parallel', async () => {
+  const instance = service();
+  let calls = 0;
+  const sample = { ok: true, speedKbps: 900 };
+  instance.probeInternal = async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return sample;
+  };
+  const [first, second] = await Promise.all([instance.probe(), instance.probe()]);
+  assert.equal(calls, 1);
+  assert.equal(first, sample);
+  assert.equal(second, sample);
+  // After the in-flight probe settles the next call really runs again.
+  await instance.probe();
+  assert.equal(calls, 2);
+});
+
+test('joins concurrent new-circuit requests and rejects start while running', async () => {
+  const instance = service();
+  let circuitCalls = 0;
+  instance.requestNewCircuitInternal = async () => {
+    circuitCalls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { ok: true };
+  };
+  await Promise.all([instance.requestNewCircuit(), instance.requestNewCircuit({ automatic: true })]);
+  assert.equal(circuitCalls, 1);
+
+  let startCalls = 0;
+  instance.startInternal = async () => {
+    startCalls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { joined: true };
+  };
+  const [firstStart, secondStart] = await Promise.all([instance.start({}), instance.start({})]);
+  assert.equal(startCalls, 1);
+  assert.deepEqual(firstStart, { joined: true });
+  assert.deepEqual(secondStart, { joined: true });
+
+  instance.lifecycleState = 'running';
+  await assert.rejects(instance.start({}), /Tor is already running/);
+});
+
+test('returns to stopped when the Tor executable cannot be launched', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tor-launcher-bad-'));
+  try {
+    const bundleRoot = path.join(root, 'bundle');
+    fs.mkdirSync(path.join(bundleRoot, 'tor'), { recursive: true });
+    fs.mkdirSync(path.join(bundleRoot, 'data'), { recursive: true });
+    // An empty tor.exe: spawn fails immediately instead of starting Tor.
+    fs.writeFileSync(path.join(bundleRoot, 'tor', 'tor.exe'), '');
+    fs.writeFileSync(path.join(bundleRoot, 'data', 'geoip'), '16777216,16777471,AU\n');
+    fs.writeFileSync(path.join(bundleRoot, 'data', 'geoip6'), '# stub\n');
+    const instance = new TorService({ runtimeRoot: path.join(root, 'runtime') });
+    await assert.rejects(instance.start({ bundlePath: bundleRoot }));
+    assert.equal(instance.lifecycleState, 'stopped');
+    assert.equal(instance.status.running, false);
+    assert.equal(instance.process, null);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -102,6 +102,12 @@ class TorService {
     this.bootstrapWaiter = null;
     this.logEntries = [];
     this.exitRelayStats = null;
+    this.lifecycleState = 'stopped';
+    this.startPromise = null;
+    this.stopPromise = null;
+    this.probePromise = null;
+    this.newCircuitPromise = null;
+    this.outputBuffer = '';
     this.recordLog('info', 'Launcher is ready. Waiting for Tor Expert Bundle selection.');
   }
 
@@ -137,7 +143,8 @@ class TorService {
 
   get status() {
     return {
-      running: Boolean(this.process && !this.process.killed),
+      running: this.lifecycleState === 'running' && Boolean(this.process && !this.process.killed),
+      lifecycleState: this.lifecycleState,
       socksPort: this.socksPort,
       controlPort: this.controlPort,
       mode: this.mode,
@@ -261,64 +268,124 @@ class TorService {
     return torrcPath;
   }
 
-  async start({ bridges = '', mode = 'static', bundlePath = '', exitCountry = '' } = {}) {
-    if (this.process && !this.process.killed) return this.status;
-    const bundle = this.validateBundlePath(bundlePath);
-    this.bundle = bundle;
-    this.geoRanges = null;
-    this.recordLog('info', `External Tor Expert Bundle selected: ${bundle.root}`);
+  async start(settings = {}) {
+    if (this.lifecycleState === 'starting' && this.startPromise) return this.startPromise;
+    if (this.lifecycleState === 'running') throw new Error('Tor is already running.');
+    if (this.lifecycleState === 'stopping') throw new Error('Tor is stopping. Try again in a moment.');
+    if (this.process && !this.process.killed) throw new Error('Tor is already running.');
+    this.lifecycleState = 'starting';
+    this.startPromise = this.startInternal(settings);
+    try {
+      return await this.startPromise;
+    } finally {
+      this.startPromise = null;
+    }
+  }
 
-    fs.mkdirSync(this.runtimeRoot, { recursive: true, mode: 0o700 });
-    const bridgeLines = this.validateBridgeLines(bridges);
-    this.mode = mode === 'auto' ? 'auto' : 'static';
-    this.exitCountry = this.mode === 'static' ? String(exitCountry || '').trim().toUpperCase() : '';
-    const torrcPath = this.buildTorrc({ bridgeLines, bundle, mode: this.mode, exitCountry: this.exitCountry });
-    this.bootstrapProgress = 0;
-    this.onEvent({ type: 'state', state: 'starting', message: 'Starting Tor and connecting to the network…' });
+  async startInternal({ bridges = '', mode = 'static', bundlePath = '', exitCountry = '' } = {}) {
+    try {
+      const bundle = this.validateBundlePath(bundlePath);
+      this.bundle = bundle;
+      this.geoRanges = null;
+      this.recordLog('info', `External Tor Expert Bundle selected: ${bundle.root}`);
 
-    this.process = spawn(bundle.torExecutable, ['-f', torrcPath], {
-      windowsHide: true,
-      cwd: bundle.torDirectory,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+      fs.mkdirSync(this.runtimeRoot, { recursive: true, mode: 0o700 });
+      const bridgeLines = this.validateBridgeLines(bridges);
+      this.mode = mode === 'auto' ? 'auto' : 'static';
+      this.exitCountry = this.mode === 'static' ? String(exitCountry || '').trim().toUpperCase() : '';
+      const torrcPath = this.buildTorrc({ bridgeLines, bundle, mode: this.mode, exitCountry: this.exitCountry });
+      this.bootstrapProgress = 0;
+      this.outputBuffer = '';
+      this.onEvent({ type: 'state', state: 'starting', message: 'Starting Tor and connecting to the network…' });
 
-    this.process.stdout.on('data', (chunk) => this.consumeTorOutput(chunk.toString()));
-    this.process.stderr.on('data', (chunk) => this.consumeTorOutput(chunk.toString()));
-    this.process.once('exit', (code) => {
-      this.process = null;
-      this.stopTimers();
-      if (this.bootstrapWaiter) {
-        clearTimeout(this.bootstrapWaiter.timer);
-        this.bootstrapWaiter.reject(new Error('Tor stopped before the connection finished.'));
-        this.bootstrapWaiter = null;
+      const child = spawn(bundle.torExecutable, ['-f', torrcPath], {
+        windowsHide: true,
+        cwd: bundle.torDirectory,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      this.process = child;
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => this.consumeTorOutput(chunk));
+      child.stderr.on('data', (chunk) => this.consumeTorOutput(chunk));
+
+      let terminated = false;
+      const handleTermination = (code, error) => {
+        if (terminated || this.process !== child) return;
+        terminated = true;
+        this.flushTorOutput();
+        this.process = null;
+        this.stopTimers();
+        const intendedStop = this.lifecycleState === 'stopping';
+        if (this.lifecycleState === 'starting' || this.lifecycleState === 'running' || intendedStop) this.lifecycleState = 'stopped';
+        if (this.bootstrapWaiter) {
+          clearTimeout(this.bootstrapWaiter.timer);
+          this.bootstrapWaiter.reject(new Error('Tor stopped before the connection finished.'));
+          this.bootstrapWaiter = null;
+        }
+        const message = error
+          ? `Tor stopped: ${error.message}`
+          : `Tor stopped${code === 0 ? '' : ` (code ${code ?? 'unknown'})`}.`;
+        this.recordLog(intendedStop || code === 0 ? 'info' : 'error', message, 'tor');
+        this.onEvent({ type: 'state', state: 'stopped', message });
+      };
+      child.once('error', (error) => handleTermination(null, error));
+      child.once('close', (code) => handleTermination(code));
+
+      await this.waitForControlPort(65000);
+      if (this.process !== child) throw new Error('Tor stopped before the connection finished.');
+      this.onEvent({ type: 'state', state: 'starting', message: 'Tor started; waiting for circuit construction (0–100%)…' });
+      await this.waitForBootstrap(180000);
+      if (this.process !== child) throw new Error('Tor stopped before the connection finished.');
+      this.onEvent({ type: 'state', state: 'connected', message: 'Tor is ready. The local SOCKS5 proxy is available to the browser.' });
+      await this.probe().catch((error) => this.onEvent({ type: 'notice', message: `Tor connected, but the first test did not finish: ${error.message}` }));
+      if (this.process !== child) throw new Error('Tor stopped before the connection finished.');
+      this.lifecycleState = 'running';
+      this.startTimers();
+      return this.status;
+    } catch (error) {
+      // A half-started process must not survive a failed start: without this,
+      // a bootstrap timeout left Tor running with no timers and no way back
+      // through the UI (a second Connect used to return a stale status).
+      try {
+        if (this.process) await this.stop();
+      } catch {
+        // Preserve the original startup error below.
       }
-      const message = `Tor stopped${code === 0 ? '' : ` (code ${code ?? 'unknown'})`}.`;
-      this.recordLog(code === 0 ? 'info' : 'error', message, 'tor');
-      this.onEvent({ type: 'state', state: 'stopped', message });
-    });
-
-    await this.waitForControlPort(65000);
-    this.onEvent({ type: 'state', state: 'starting', message: 'Tor started; waiting for circuit construction (0–100%)…' });
-    await this.waitForBootstrap(180000);
-    this.onEvent({ type: 'state', state: 'connected', message: 'Tor is ready. The local SOCKS5 proxy is available to the browser.' });
-    await this.probe().catch((error) => this.onEvent({ type: 'notice', message: `Tor connected, but the first test did not finish: ${error.message}` }));
-    this.startTimers();
-    return this.status;
+      if (this.lifecycleState === 'starting' && !this.process) this.lifecycleState = 'stopped';
+      throw error;
+    }
   }
 
   consumeTorOutput(text) {
-    for (const line of String(text).split(/\r?\n/).map((item) => item.trim()).filter(Boolean)) {
-      const level = /\[(?:err|warn)\]/i.test(line) ? 'error' : 'info';
-      this.recordLog(level, line, 'tor');
-      const bootstrap = line.match(/Bootstrapped\s+(\d+)%\s+\(([^)]+)\):\s*(.+)/i);
-      if (bootstrap) {
-        this.bootstrapProgress = Number(bootstrap[1]);
-        this.onEvent({ type: 'bootstrap', progress: this.bootstrapProgress, phase: bootstrap[2], message: bootstrap[3] });
-        if (this.bootstrapProgress >= 100 && this.bootstrapWaiter) {
-          clearTimeout(this.bootstrapWaiter.timer);
-          this.bootstrapWaiter.resolve();
-          this.bootstrapWaiter = null;
-        }
+    // Pipe chunks are arbitrary byte ranges: keep an incomplete trailing
+    // line buffered instead of parsing (and losing) partial lines.
+    this.outputBuffer += String(text ?? '');
+    const lines = this.outputBuffer.split('\n');
+    this.outputBuffer = lines.pop() || '';
+    for (const line of lines) this.consumeTorLine(line);
+  }
+
+  flushTorOutput() {
+    if (!this.outputBuffer) return;
+    const line = this.outputBuffer;
+    this.outputBuffer = '';
+    this.consumeTorLine(line);
+  }
+
+  consumeTorLine(rawLine) {
+    const line = String(rawLine).trim();
+    if (!line) return;
+    const level = /\[(?:err|warn)\]/i.test(line) ? 'error' : 'info';
+    this.recordLog(level, line, 'tor');
+    const bootstrap = line.match(/Bootstrapped\s+(\d+)%\s+\(([^)]+)\):\s*(.+)/i);
+    if (bootstrap) {
+      this.bootstrapProgress = Number(bootstrap[1]);
+      this.onEvent({ type: 'bootstrap', progress: this.bootstrapProgress, phase: bootstrap[2], message: bootstrap[3] });
+      if (this.bootstrapProgress >= 100 && this.bootstrapWaiter) {
+        clearTimeout(this.bootstrapWaiter.timer);
+        this.bootstrapWaiter.resolve();
+        this.bootstrapWaiter = null;
       }
     }
     // Raw Tor warnings are technical log data. They must not replace the user-facing
@@ -328,31 +395,65 @@ class TorService {
   waitForBootstrap(timeoutMs) {
     if (this.bootstrapProgress >= 100) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.bootstrapWaiter = null;
+      const waiter = { resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        if (this.bootstrapWaiter === waiter) this.bootstrapWaiter = null;
         reject(new Error('Tor did not finish building a circuit in time. Check the bridge or network.'));
       }, timeoutMs);
-      this.bootstrapWaiter = { resolve, reject, timer };
+      this.bootstrapWaiter = waiter;
     });
   }
 
   async stop() {
+    if (this.lifecycleState === 'stopping' && this.stopPromise) return this.stopPromise;
     this.recordLog('info', 'Tor stop was requested.');
     this.stopTimers();
     const current = this.process;
-    if (!current) return this.status;
-    try {
-      await this.controlCommand('SIGNAL SHUTDOWN', 2500);
-    } catch {
-      current.kill();
+    if (!current) {
+      this.lifecycleState = 'stopped';
+      return this.status;
     }
-    return this.status;
+    this.lifecycleState = 'stopping';
+    this.stopPromise = (async () => {
+      try {
+        try {
+          await this.controlCommand('SIGNAL SHUTDOWN', 2500);
+        } catch {
+          // Fall through to the kill escalation below.
+        }
+        // Graceful first, then SIGTERM, then SIGKILL; wait for the process
+        // to actually exit instead of reporting "stopped" optimistically.
+        for (const signal of [null, 'SIGTERM', 'SIGKILL']) {
+          if (!this.process) break;
+          if (signal) {
+            try {
+              current.kill(signal);
+            } catch {
+              // The process may have exited between the check and the kill.
+            }
+          }
+          try {
+            await this.waitForStopped(3000);
+            break;
+          } catch (error) {
+            if (signal === 'SIGKILL') throw error;
+          }
+        }
+      } finally {
+        this.lifecycleState = this.process
+          ? (this.bootstrapProgress >= 100 ? 'running' : 'starting')
+          : 'stopped';
+        this.stopPromise = null;
+      }
+      return this.status;
+    })();
+    return this.stopPromise;
   }
 
   async waitForStopped(timeoutMs = 12000) {
     const deadline = Date.now() + timeoutMs;
     while (this.process && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 120));
-    if (this.process) throw new Error('Tor did not stop before applying the new country. Stop it manually and try again.');
+    if (this.process) throw new Error('Tor did not stop in time. Stop it manually and try again.');
   }
 
   async restart(settings) {
@@ -379,6 +480,10 @@ class TorService {
   }
 
   async autoMaintain() {
+    // Do not rotate the circuit out from under a probe that is still in
+    // flight; the next scheduled pass will act on its result.
+    if (this.probePromise) return this.probePromise;
+    if (this.newCircuitPromise) return this.newCircuitPromise;
     if (!this.latestSample) return this.probe();
     if (shouldRotateAutoCircuit(this.latestSample, this.lowSpeedSampleCount)) {
       const reason = this.latestSample.ok
@@ -400,14 +505,29 @@ class TorService {
     return circuitIds.length;
   }
 
-  async requestNewCircuit({ automatic = false } = {}) {
+  async requestNewCircuit(options = {}) {
+    if (this.newCircuitPromise) return this.newCircuitPromise;
+    this.newCircuitPromise = this.requestNewCircuitInternal(options);
+    try {
+      return await this.newCircuitPromise;
+    } finally {
+      this.newCircuitPromise = null;
+    }
+  }
+
+  async requestNewCircuitInternal({ automatic = false } = {}) {
     if (!this.process) throw new Error('Tor is not running.');
     const now = Date.now();
     if (now - this.lastNewnym < 10000) throw new Error('A new circuit was requested recently. Wait a few seconds.');
+    // A probe started before NEWNYM must not be joined below and mistaken
+    // for a measurement of the new circuit; let it settle first.
+    if (this.probePromise) await this.probePromise.catch(() => {});
+    // Claim the throttle slot before the signal, so a parallel caller cannot
+    // pass the check above while the NEWNYM signal is still in flight.
+    this.lastNewnym = Date.now();
     if (automatic) this.onEvent({ type: 'circuit', state: 'auto-building' });
     else this.onEvent({ type: 'circuit', state: 'closing' });
     await this.controlCommand('SIGNAL NEWNYM');
-    this.lastNewnym = now;
     let closed = 0;
     if (!automatic && this.mode === 'static') closed = await this.closeGeneralCircuits();
     this.onEvent({
@@ -434,15 +554,17 @@ class TorService {
   async waitForControlPort(timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     let lastError;
-    while (Date.now() < deadline) {
+    while (this.process && Date.now() < deadline) {
       try {
         await this.controlCommand('GETINFO version', 3000);
         return;
       } catch (error) {
         lastError = error;
+        if (!this.process) break;
         await new Promise((resolve) => setTimeout(resolve, 900));
       }
     }
+    if (!this.process) throw new Error('Tor stopped before the control port became available.');
     await this.stop();
     throw new Error(`Tor did not reach the network in time${lastError ? `: ${lastError.message}` : ''}`);
   }
@@ -498,13 +620,16 @@ class TorService {
     return new Promise((resolve, reject) => {
       const startedAt = performance.now();
       const request = https.get(url, { agent, headers: { 'User-Agent': 'Tor-Bridge-Launcher/0.8' } }, (response) => {
+        // Headers received: everything before this point is SOCKS connect,
+        // TLS handshake and server time-to-first-byte, not download time.
+        const headersAt = performance.now();
+        const ttfbMs = Math.max(1, Math.round(headersAt - startedAt));
         const chunks = [];
         let bytes = 0;
-        let limitExceeded = false;
         response.on('data', (chunk) => {
           bytes += chunk.length;
           if (bytes > maxBodyBytes) {
-            limitExceeded = true;
+            request.destroy(new Error('Server response is too large for safe processing.'));
             return;
           }
           chunks.push(chunk);
@@ -514,9 +639,15 @@ class TorService {
           if (response.statusCode < 200 || response.statusCode >= 400) {
             return reject(new Error(`Test server returned HTTP ${response.statusCode}.`));
           }
-          if (limitExceeded) return reject(new Error('Server response is too large for safe processing.'));
-          resolve({ durationMs, bytes, body: Buffer.concat(chunks).toString('utf8') });
+          resolve({
+            durationMs,
+            ttfbMs,
+            transferMs: Math.max(1, durationMs - ttfbMs),
+            bytes,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
         });
+        response.on('error', reject);
       });
       request.once('error', reject);
       request.setTimeout(timeoutMs, () => request.destroy(new Error('Test timed out.')));
@@ -546,6 +677,18 @@ class TorService {
   }
 
   async probe() {
+    // Concurrent callers (timer, UI button, new-circuit follow-up) join the
+    // same in-flight check instead of racing each other's samples.
+    if (this.probePromise) return this.probePromise;
+    this.probePromise = this.probeInternal();
+    try {
+      return await this.probePromise;
+    } finally {
+      this.probePromise = null;
+    }
+  }
+
+  async probeInternal() {
     if (!this.process) throw new Error('Tor is not running.');
     this.recordLog('info', 'Connection check started through SOCKS5.');
     this.onEvent({ type: 'probe', state: 'running' });
@@ -567,8 +710,14 @@ class TorService {
         id: crypto.randomUUID(),
         at: new Date().toISOString(),
         ok: true,
-        latencyMs: response.durationMs,
-        speedKbps: Math.round((response.bytes * 8) / response.durationMs),
+        // Latency is now time-to-first-byte (connect + TLS + server TTFB);
+        // throughput is measured over the body transfer only, so a slow
+        // circuit setup no longer masquerades as a slow download.
+        latencyMs: response.ttfbMs,
+        ttfbMs: response.ttfbMs,
+        transferMs: response.transferMs,
+        totalMs: response.durationMs,
+        speedKbps: Math.round((response.bytes * 8) / response.transferMs),
         countryCode: exit.countryCode,
         countryFlag: countryFlag(exit.countryCode),
         exitIp: exit.exitIp,
@@ -585,6 +734,9 @@ class TorService {
         at: new Date().toISOString(),
         ok: false,
         latencyMs: null,
+        ttfbMs: null,
+        transferMs: null,
+        totalMs: null,
         speedKbps: null,
         countryCode: '??',
         countryFlag: '⚠️',
@@ -626,6 +778,8 @@ class TorService {
 
       socket.setEncoding('utf8');
       socket.once('error', (error) => safeFinish(error));
+      // Without this a server that closes mid-command hangs until the timeout.
+      socket.once('close', () => safeFinish(new Error('ControlPort closed the connection.')));
       socket.on('data', (data) => {
         buffer += data;
         while (buffer.includes('\r\n')) {
